@@ -35,7 +35,39 @@ fn test_dev_reload_files_are_relative_sorted_and_skip_prefixes() {
 	assert files == ['index.html', 'js/app.js']
 }
 
+fn test_dev_reload_is_refused_in_release_builds() {
+	if !release_build() {
+		return
+	}
+	root := dev_reload_test_root('release')
+	defer {
+		os.rmdir_all(root) or {}
+	}
+	opts := DevReloadOptions{
+		root: root
+	}
+	mut reg := new_protocol_registry()
+	mut serve_err := ''
+	reg.serve_dir_from_disk(opts) or { serve_err = err.msg() }
+	assert serve_err.contains('disabled in release builds')
+
+	mut global_serve_err := ''
+	dev_serve_dir(opts) or { global_serve_err = err.msg() }
+	assert global_serve_err.contains('disabled in release builds')
+
+	mut watch_err := ''
+	reg.watch_dir_from_disk(opts, fn () {}) or { watch_err = err.msg() }
+	assert watch_err.contains('disabled in release builds')
+
+	mut global_watch_err := ''
+	dev_watch_dir(opts, fn () {}) or { global_watch_err = err.msg() }
+	assert global_watch_err.contains('disabled in release builds')
+}
+
 fn test_serve_dir_from_disk_serves_the_current_file_contents() {
+	if release_build() {
+		return
+	}
 	root := dev_reload_test_root('serve')
 	defer {
 		os.rmdir_all(root) or {}
@@ -46,15 +78,21 @@ fn test_serve_dir_from_disk_serves_the_current_file_contents() {
 		skip: ['tests/']
 	})!
 	assert served == ['index.html', 'js/app.js']
-	assert dev_reload_test_body(mut reg, 'index.html') == '<p>one</p>'
+	initial_body := dev_reload_test_body(mut reg, 'index.html')
+	assert initial_body == '<p>one</p>'
 	// The asset is read on every request, so an edit shows without
 	// registering again.
 	os.write_file(os.join_path(root, 'index.html'), '<p>two</p>')!
-	assert dev_reload_test_body(mut reg, 'index.html') == '<p>two</p>'
-	assert dev_reload_test_body(mut reg, 'tests/app_test.js') != 'test'
+	updated_body := dev_reload_test_body(mut reg, 'index.html')
+	assert updated_body == '<p>two</p>'
+	skipped_body := dev_reload_test_body(mut reg, 'tests/app_test.js')
+	assert skipped_body != 'test'
 }
 
 fn test_serve_dir_from_disk_refuses_a_missing_root() {
+	if release_build() {
+		return
+	}
 	mut reg := new_protocol_registry()
 	reg.serve_dir_from_disk(DevReloadOptions{
 		root: os.join_path(os.vtmp_dir(), 'vulpi_dev_reload_missing_${os.getpid()}')
@@ -80,6 +118,9 @@ fn test_dev_reload_fingerprint_changes_on_a_same_size_edit() {
 }
 
 fn test_watch_dir_from_disk_reports_changes_and_serves_new_files() {
+	if release_build() {
+		return
+	}
 	root := dev_reload_test_root('watch')
 	defer {
 		os.rmdir_all(root) or {}
@@ -100,12 +141,15 @@ fn test_watch_dir_from_disk_reports_changes_and_serves_new_files() {
 		time.sleep(5 * time.millisecond)
 	}
 	watcher.stop()
-	assert changes.load() >= 1
+	changed_count := changes.load()
+	assert changed_count >= 1
 	// The file added after start-up is registered before the callback runs.
-	assert dev_reload_test_body(mut reg, 'extra.css') == 'p {}'
+	extra_body := dev_reload_test_body(mut reg, 'extra.css')
+	assert extra_body == 'p {}'
 	// Nothing is reported after stop.
 	seen := changes.load()
 	os.write_file(os.join_path(root, 'index.html'), '<p>late</p>')!
 	time.sleep(50 * time.millisecond)
-	assert changes.load() == seen
+	final_count := changes.load()
+	assert final_count == seen
 }
